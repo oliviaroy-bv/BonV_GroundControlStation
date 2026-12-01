@@ -5,6 +5,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QUdpSocket>
+#include <QNetworkDatagram>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtEndian>
@@ -345,6 +346,7 @@ private slots:
     void replacementRejectsOldSourceAndCallbacks();
     void realHeartbeatTimerAndDestruction();
     void udpHeartbeatExpiryAndReconnect();
+    void udpListenBindsAndRepliesToSender();
     void initialHeartbeatDeadlineAndConfiguration();
     void transportDestructionAndOwnerDestructionCancelWork();
     void telemetryLogCapturesTimestampedMavlinkFrames();
@@ -1956,6 +1958,56 @@ void MavlinkTest::udpHeartbeatExpiryAndReconnect()
     heartbeat(); QTRY_VERIFY(mavlink.connected());
     QVERIFY(mavlink.connectionGeneration() > old);
     mavlink.disconnectFromVehicle(); QVERIFY(!mavlink.connected());
+}
+
+void MavlinkTest::udpListenBindsAndRepliesToSender()
+{
+    QUdpSocket peer;
+    QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+    QUdpSocket reservation;
+    QVERIFY(reservation.bind(QHostAddress::Any, 0, QUdpSocket::DontShareAddress));
+    const quint16 listenPort = reservation.localPort();
+
+    Mavlink mavlink;
+    mavlink.setTelemetryLoggingEnabled(false);
+    mavlink.setFlightControllerLoggingEnabled(false);
+    QVERIFY(!mavlink.connectToVehicleProtocol("UDP Listen", "", listenPort));
+    QCOMPARE(mavlink.connectionState(), Mavlink::Disconnected);
+    reservation.close();
+
+    QVERIFY(mavlink.connectToVehicleProtocol("UDP Listen", "", listenPort));
+    QCOMPARE(mavlink.connectionState(), Mavlink::AwaitingHeartbeat);
+    QCOMPARE(mavlink.diagnosticEndpoint(), QString("UDP LISTEN::%1").arg(listenPort));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    auto *transport = mavlink.findChild<UdpLink *>();
+    QVERIFY(transport);
+    QCOMPARE(transport->writeData("reply", 5), qint64(-1));
+
+    mavlink_message_t heartbeat = {};
+    mavlink_msg_heartbeat_pack(42, 1, &heartbeat, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 4, MAV_STATE_ACTIVE);
+    uint8_t bytes[MAVLINK_MAX_PACKET_LEN];
+    const auto length = mavlink_msg_to_send_buffer(bytes, &heartbeat);
+    QCOMPARE(peer.writeDatagram(reinterpret_cast<const char *>(bytes), length, QHostAddress::LocalHost, listenPort), qint64(length));
+    QTRY_VERIFY(mavlink.connected());
+
+    while (peer.hasPendingDatagrams())
+        peer.receiveDatagram();
+    QCOMPARE(transport->writeData("reply", 5), qint64(5));
+    bool receivedReply = false;
+    QTRY_VERIFY(([&] {
+        while (peer.hasPendingDatagrams()) {
+            const auto datagram = peer.receiveDatagram();
+            if (datagram.data() == "reply") {
+                receivedReply = datagram.senderPort() == listenPort;
+                break;
+            }
+        }
+        return receivedReply;
+    })());
+
+    mavlink.disconnectFromVehicle();
+    QCOMPARE(mavlink.connectionState(), Mavlink::Disconnected);
+    QVERIFY(reservation.bind(QHostAddress::Any, listenPort, QUdpSocket::DontShareAddress));
 }
 
 void MavlinkTest::initialHeartbeatDeadlineAndConfiguration()

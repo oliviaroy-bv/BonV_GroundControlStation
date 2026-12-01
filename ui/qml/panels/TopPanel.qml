@@ -5,6 +5,7 @@ import Qt.labs.settings
 import QtQuick.Window
 import "../settings"
 import "../accessories"
+import "../accessories/CommLinkConfig.js" as CommLinkConfig
 
 Rectangle {
     id: root
@@ -31,17 +32,15 @@ Rectangle {
     property bool vpsFusedMarker: false
     signal vpsMarkerChanged(string marker, bool enabled)
     property bool oemSettingsOpen: false
-    property var commLinks: []
+    readonly property var commLinks: settingsWindow.commLinks
     property var cameraLinks: []
-    property string connectedCommAddress: ""
     property string connectedCameraAddress: ""
-    property string pendingCommAddress: ""
     property string pendingCameraAddress: ""
     property bool screenRecording: false
     property string screenRecordingFilePath: ""
     readonly property bool vehicleConnected: root.mavlinkObject ? root.mavlinkObject.connected : false
     readonly property int commLinkQuality: root.vehicle ? root.vehicle.commLinkQuality : -1
-    readonly property string commStatusText: !root.vehicleConnected ? (root.mavlinkObject && root.mavlinkObject.connectionState === 1 ? "CONNECTING" : "NO LINK")
+    readonly property string commStatusText: !root.vehicleConnected ? (root.mavlinkObject && root.mavlinkObject.connectionState === CommLinkConfig.awaitingHeartbeat ? "CONNECTING" : "NO LINK")
         : root.commLinkQuality < 0 || !root.vehicle || !root.vehicle.commLinkCategory ? "CONNECTED" : root.vehicle.commLinkCategory
     readonly property string commQualityDetails: {
         var data = root.vehicle ? root.vehicle.commLinkDiagnostics : null
@@ -109,9 +108,7 @@ Rectangle {
     Settings {
         id: persistedLinkSettings
         category: "SettingsWindowLinks"
-        property string commLinksJson: ""
         property string cameraLinksJson: ""
-        onCommLinksJsonChanged: root.loadCommLinks()
         onCameraLinksJsonChanged: root.loadCameraLinks()
     }
 
@@ -123,18 +120,6 @@ Rectangle {
 
     function applyServoSettings(showTopPanelButton) {
         servoPanelSettings.showTopPanelButton = showTopPanelButton
-    }
-
-    function resetConnectionStates(links) {
-        return links.map(function(link) {
-            return {
-                name: link.name,
-                address: link.address,
-                protocol: link.protocol || "UDP",
-                baudRate: link.baudRate || 57600,
-                connected: root.mavlinkObject && root.mavlinkObject.connected && link.address === root.connectedCommAddress
-            }
-        })
     }
 
     function resetCameraConnectionStates(links) {
@@ -165,20 +150,6 @@ Rectangle {
         settingsWindow.setCameraLinkConnectionState(root.connectedCameraAddress, true)
     }
 
-    function loadCommLinks() {
-        if (persistedLinkSettings.commLinksJson.length === 0) {
-            commLinks = []
-            return
-        }
-
-        try {
-            var parsedLinks = JSON.parse(persistedLinkSettings.commLinksJson)
-            commLinks = Array.isArray(parsedLinks) ? resetConnectionStates(parsedLinks) : []
-        } catch (error) {
-            commLinks = []
-        }
-    }
-
     function loadCameraLinks() {
         if (persistedLinkSettings.cameraLinksJson.length === 0) {
             cameraLinks = []
@@ -193,15 +164,6 @@ Rectangle {
         }
     }
 
-    function markSelectedCommLink(linkIndex) {
-        connectedCommAddress = linkIndex >= 0 && commLinks[linkIndex] ? commLinks[linkIndex].address : ""
-        pendingCommAddress = ""
-        commLinks = commLinks.map(function(link, index) {
-            return { name: link.name, address: link.address, protocol: link.protocol || "UDP", baudRate: link.baudRate || 57600, connected: index === linkIndex }
-        })
-        settingsWindow.setCommLinkConnectionState(connectedCommAddress, linkIndex >= 0)
-    }
-
     function markSelectedCameraLink(linkIndex) {
         connectedCameraAddress = linkIndex >= 0 && cameraLinks[linkIndex] ? cameraLinks[linkIndex].address : ""
         pendingCameraAddress = ""
@@ -211,42 +173,14 @@ Rectangle {
     }
 
     function connectCommLink(linkIndex) {
-        var commLink = commLinks[linkIndex]
-        if (!commLink || !root.mavlinkObject) return
-
-        if (commLink.connected) {
-            markSelectedCommLink(-1)
-            if (root.mavlinkObject.connected) root.mavlinkObject.disconnectFromVehicle()
-            root.statusMessageRequested("Disconnected from " + commLink.name)
+        var link = commLinks[linkIndex]
+        if (!link || !root.mavlinkObject)
             return
-        }
-
-        var protocol = commLink.protocol || "UDP"
-        if (protocol === "Serial") {
-            if (root.mavlinkObject.connected) root.mavlinkObject.disconnectFromVehicle()
-            pendingCommAddress = commLink.address
-            var serialConnectionStarted = root.mavlinkObject.connectToVehicleProtocol("Serial", commLink.address, 0, commLink.baudRate || 57600)
-            if (!serialConnectionStarted)
-                pendingCommAddress = ""
-            root.statusMessageRequested(serialConnectionStarted ? "Connecting to " + commLink.name : "Connection failed: " + commLink.name)
-            return
-        }
-
-        var addressParts = commLink.address.split(":")
-        if (addressParts.length < 2) return
-        var port = parseInt(addressParts[addressParts.length - 1])
-        var host = addressParts.slice(0, addressParts.length - 1).join(":")
-        if (host.length === 0 || isNaN(port)) {
-            pendingCommAddress = ""
-            return
-        }
-
-        if (root.mavlinkObject.connected) root.mavlinkObject.disconnectFromVehicle()
-        pendingCommAddress = commLink.address
-        var networkConnectionStarted = root.mavlinkObject.connectToVehicleProtocol(protocol, host, port, 0)
-        if (!networkConnectionStarted)
-            pendingCommAddress = ""
-        root.statusMessageRequested(networkConnectionStarted ? "Connecting to " + commLink.name : "Connection failed: " + commLink.name)
+        var wasConnected = CommLinkConfig.state(link, root.mavlinkObject) === CommLinkConfig.connected
+        var accepted = settingsWindow.toggleCommLink(link)
+        root.statusMessageRequested(!accepted ? "Connection failed: " + link.name
+                                    : wasConnected ? "Disconnected from " + link.name
+                                    : "Connecting to " + link.name)
     }
 
     function connectCameraLink(linkIndex) {
@@ -263,15 +197,6 @@ Rectangle {
         pendingCameraAddress = cameraLink.address
         root.cameraLinkRequested(cameraLink.address, cameraLink.name)
         root.statusMessageRequested("Connecting to camera " + cameraLink.name)
-    }
-
-    function cancelPendingCommLink() {
-        if (pendingCommAddress.length === 0)
-            return
-        if (root.mavlinkObject)
-            root.mavlinkObject.disconnectFromVehicle()
-        markSelectedCommLink(-1)
-        root.statusMessageRequested("Connection cancelled")
     }
 
     function cancelPendingCameraLink() {
@@ -325,7 +250,6 @@ Rectangle {
     }
 
     Component.onCompleted: {
-        loadCommLinks()
         loadCameraLinks()
         syncActiveCameraLink()
     }
@@ -628,13 +552,14 @@ Rectangle {
                     delegate: CommLinkDiagnostics {
                         required property var modelData
                         required property int index
+                        readonly property int commState: CommLinkConfig.state(modelData, root.mavlinkObject)
                         width: commLinksColumn.width - 20
                         linkRecord: modelData
                         diagnostics: commLinksPopover.diagnosticSnapshot
                         qualityDiagnostics: commLinksPopover.qualitySnapshot
-                        endpoint: diagnostics.endpoint || ""
-                        connectionActive: root.vehicleConnected
-                        connecting: !modelData.connected && root.pendingCommAddress === modelData.address
+                        endpoint: root.mavlinkObject ? root.mavlinkObject.diagnosticEndpoint || "" : ""
+                        connectionActive: commState === CommLinkConfig.connected
+                        connecting: commState === CommLinkConfig.awaitingHeartbeat
                         darkTheme: root.darkTheme
                         borderColor: root.borderColor
                         textColor: root.textColor
@@ -642,7 +567,7 @@ Rectangle {
                         accentColor: root.accentColor
                         hoverColor: root.hoverColor
                         onConnectionRequested: root.connectCommLink(index)
-                        onCancelRequested: root.cancelPendingCommLink()
+                        onCancelRequested: if (connecting) root.mavlinkObject.disconnectFromVehicle()
                     }
                 }
             }
@@ -932,16 +857,8 @@ Rectangle {
 
     Connections {
         target: root.mavlinkObject
-        function onConnectionStatusChanged(connected) {
+        function onConnectionLifecycleChanged() {
             commLinksPopover.diagnosticRevision++
-            if (!connected) root.markSelectedCommLink(-1)
-            else {
-                var linkIndex = root.commLinks.findIndex(function(link) {
-                    return link.address === root.pendingCommAddress
-                })
-                root.markSelectedCommLink(linkIndex)
-                settingsWindow.setCommLinkConnectionState(root.connectedCommAddress, linkIndex >= 0)
-            }
         }
     }
 
@@ -974,18 +891,6 @@ Rectangle {
         videoObject: root.videoObject
         darkTheme: root.darkTheme
         mapViewMode: root.mapViewMode
-        onCommLinksSaved: function(commLinks) {
-            root.commLinks = commLinks
-            var selectedLink = null
-            for (var i = 0; i < commLinks.length; i++) {
-                if (commLinks[i].connected) {
-                    selectedLink = commLinks[i]
-                    break
-                }
-            }
-            root.connectedCommAddress = selectedLink ? selectedLink.address : ""
-        }
-
         onCameraLinksSaved: function(cameraLinks) {
             root.cameraLinks = cameraLinks
         }

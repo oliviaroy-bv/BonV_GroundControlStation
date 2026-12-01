@@ -11,7 +11,8 @@ class UdpLink : public ILink
     Q_OBJECT
 
 public:
-    explicit UdpLink(QObject *parent = nullptr);
+    enum Mode { Peer, Listen };
+    explicit UdpLink(QObject *parent = nullptr, Mode mode = Peer);
 
     bool connectLink(const QString &host, int port, int timeoutMs = 3000) override;
     void disconnectLink() override;
@@ -25,6 +26,7 @@ private:
     void connectResolvedAddress(const QHostAddress &address, int port);
 
     QUdpSocket *socket = nullptr;
+    Mode mode;
     QHostAddress peerAddress;
     quint16 peerPort = 0;
     bool connectedState = false;

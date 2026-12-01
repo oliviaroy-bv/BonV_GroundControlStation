@@ -31,7 +31,8 @@ TestCase {
         vehicle.commLinkQuality = -1; vehicle.commLinkCategory = ""
         vehicle.commLinkDiagnostics = {qualityEstimate:-1,unknownReason:"Insufficient fresh sequence evidence",
             confidence:"unavailable",availableMetrics:[],staleMetrics:[],latencyMs:-1,rawRssi:-1}
-        subject = Qt.createQmlObject('import QtQml; QtObject { id: root; property var vehicle; property var mavlinkObject; '
+        subject = Qt.createQmlObject('import QtQml; import "../../ui/qml/accessories/CommLinkConfig.js" as CommLinkConfig; '
+            + 'QtObject { id: root; property var vehicle; property var mavlinkObject; '
             + 'readonly property bool vehicleConnected: !!mavlinkObject && mavlinkObject.connected; '
             + propertySource("int commLinkQuality:", "string commStatusText:")
             + propertySource("string commStatusText:", "string commQualityDetails:")

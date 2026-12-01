@@ -11,6 +11,42 @@ TestCase {
     when: windowShown
     Component { id: toolbarComponent; Panels.TopPanel { width: 1600; height: 72 } }
     Component { id: rowComponent; CommLinkDiagnostics { width: 400 } }
+    Component {
+        id: transportComponent
+        QtObject {
+            property int connectionState: 0
+            readonly property bool connected: connectionState === 2
+            property string diagnosticEndpoint: ""
+            property var serialPorts: []
+            property bool refuseConnection: false
+            property bool vpsConnected: false
+            property var vpsConfig: ({})
+            property string telemetryLogDirectory: ""
+            property string flightControllerLogDirectory: ""
+            signal connectionLifecycleChanged()
+            signal commandRejected(string message)
+            signal vpsStatusChanged()
+            function setTelemetryLogDirectory(path) {}
+            function setFlightControllerLogDirectory(path) {}
+            function setTelemetryLoggingEnabled(enabled) {}
+            function setFlightControllerLoggingEnabled(enabled) {}
+            function setState(state) {
+                connectionState = state
+                connectionLifecycleChanged()
+            }
+            function connectToVehicleProtocol(protocol, host, port, baudRate) {
+                diagnosticEndpoint = protocol + ":" + host + ":" + (protocol === "SERIAL" ? baudRate : port)
+                setState(1)
+                if (refuseConnection) {
+                    setState(0)
+                    return false
+                }
+                return true
+            }
+            function disconnectFromVehicle() { setState(0) }
+            function transportDiagnosticSnapshot() { return ({endpoint: diagnosticEndpoint}) }
+        }
+    }
     property var udp: null
     property var tcp: null
     property var serial: null
@@ -18,6 +54,7 @@ TestCase {
     SignalSpy { id: cancellations; signalName: "cancelRequested" }
     QtObject {
         id: transport
+        property string diagnosticEndpoint: "TCP:127.0.0.1:5762"
         property bool connected: true
         property int connectionState: 2
         property var serialPorts: []
@@ -98,8 +135,9 @@ TestCase {
     function test_realToolbarDropdown() {
         var toolbar = createTemporaryObject(toolbarComponent, test)
         verify(toolbar !== null)
-        toolbar.commLinks = [{name:"UDP",protocol:"UDP",address:"127.0.0.1:14550",connected:false},
-            {name:"Serial",protocol:"Serial",address:"COM5",baudRate:57600,connected:false}]
+        var settings = findChild(toolbar, "linkSettingsWindow")
+        settings.commLinks = [{name:"UDP",protocol:"UDP",address:"127.0.0.1:14550"},
+            {name:"Serial",protocol:"Serial",address:"COM5",baudRate:57600}]
         var popup = findChild(toolbar, "commLinksPopover")
         verify(popup !== null)
         popup.open()
@@ -116,8 +154,90 @@ TestCase {
         verify(tile !== null); compare(tile.width, 112)
         popup.close()
         tryCompare(popup, "opened", false)
-        compare(toolbar.commLinks[0].connected, false)
+        verify(!firstRow.connectionActive)
     }
+
+    function test_settingsAndDropdownShareLifecycle() {
+        var transport = createTemporaryObject(transportComponent, test)
+        var toolbar = createTemporaryObject(toolbarComponent, test, {mavlinkObject: transport})
+        var settings = findChild(toolbar, "linkSettingsWindow")
+        var popup = findChild(toolbar, "commLinksPopover")
+        var udpLink = {name: "UDP", protocol: "UDP", address: "udp://127.0.0.1:14550"}
+        var tcpLink = {name: "TCP", protocol: "TCP", address: "127.0.0.1:14550"}
+        settings.commLinks = [udpLink, tcpLink]
+        settings.show()
+        popup.open()
+        tryCompare(popup, "opened", true)
+        var card = findChild(settings.contentItem, "settingsLinkCard")
+        var row = findChild(popup.contentItem, "commLinkDiagnosticsRow")
+        verify(card !== null && row !== null)
+
+        settings.connectLink(0)
+        compare(card.commState, 1)
+        verify(row.connecting)
+        transport.setState(0) // Initial heartbeat timeout. The connected boolean stays false.
+        compare(card.commState, 0)
+        verify(!row.connecting)
+
+        toolbar.connectCommLink(0)
+        compare(card.commState, 1)
+        verify(row.connecting)
+        transport.setState(2)
+        verify(card.connected)
+        verify(row.canExpand)
+        transport.setState(0) // Heartbeat loss.
+        verify(!card.connected)
+        verify(!row.canExpand)
+        transport.setState(2) // Heartbeat recovery on the same endpoint.
+        verify(card.connected)
+        verify(row.canExpand)
+
+        popup.close()
+        settings.hide()
+        settings.show()
+        popup.open()
+        tryCompare(popup, "opened", true)
+        verify(card.connected)
+        verify(row.canExpand)
+
+        settings.commLinks = [tcpLink]
+        card = findChild(settings.contentItem, "settingsLinkCard")
+        row = findChild(popup.contentItem, "commLinkDiagnosticsRow")
+        compare(transport.connectionState, 2)
+        verify(!card.connected)
+        verify(!row.canExpand)
+
+        settings.commLinks = [tcpLink, udpLink]
+        card = findChild(settings.contentItem, "settingsLinkCard")
+        row = findChild(popup.contentItem, "commLinkDiagnosticsRow")
+        compare(card.linkName, "TCP")
+        compare(row.linkRecord.name, "TCP")
+        verify(!card.connected)
+        verify(!row.canExpand)
+        toolbar.connectCommLink(1)
+        compare(transport.connectionState, 0)
+        settings.connectLink(0)
+        compare(card.commState, 1)
+        verify(row.connecting)
+        settings.cancelPendingConnection()
+        compare(card.commState, 0)
+        verify(!row.connecting)
+
+        transport.refuseConnection = true
+        toolbar.connectCommLink(0)
+        compare(card.commState, 0)
+        verify(!row.connecting)
+        transport.refuseConnection = false
+        toolbar.connectCommLink(0)
+        transport.setState(2)
+        verify(card.connected)
+        verify(row.canExpand)
+        settings.connectLink(0)
+        compare(card.commState, 0)
+        verify(!row.canExpand)
+        settings.hide()
+    }
+
     function test_referenceLayoutAndMetrics() {
         udp.width = 354
         udp.linkRecord = {name:"Simulation",protocol:"TCP",address:"127.0.0.1:5762"}
@@ -186,9 +306,75 @@ TestCase {
         udp.toggleDiagnostics()
         verify(!udp.expanded)
     }
+
+    function test_udpEditorModesAndSavedEndpoints() {
+        var transport = createTemporaryObject(transportComponent, test)
+        var toolbar = createTemporaryObject(toolbarComponent, test, {mavlinkObject: transport})
+        var settings = findChild(toolbar, "linkSettingsWindow")
+        var storage = findChild(settings, "persistedLinkSettings")
+        var savedJson = storage.commLinksJson
+        var protocol = findChild(settings.contentItem, "commProtocolBox")
+        var name = findChild(settings.contentItem, "commNameField")
+        var host = findChild(settings.contentItem, "commIpField")
+        var port = findChild(settings.contentItem, "commPortField")
+
+        try {
+            settings.commLinks = []
+            settings.show()
+            settings.openAddCommLink()
+            compare(protocol.currentText, "UDP Listen")
+            verify(!host.visible)
+            compare(port.label, "LOCAL PORT")
+            name.text = "Telemetry In"
+            port.text = "65536"
+            settings.saveCommLinkFromForm()
+            compare(settings.commLinks.length, 0)
+            port.text = "14550"
+            settings.saveCommLinkFromForm()
+            compare(JSON.parse(storage.commLinksJson)[0].address, "14550")
+            compare(JSON.parse(storage.commLinksJson)[0].protocol, "UDP Listen")
+            settings.commLinks = settings.loadPersistedLinks(storage.commLinksJson)
+            settings.editLink(0)
+            compare(protocol.currentText, "UDP Listen")
+            compare(port.text, "14550")
+            verify(!host.visible)
+            settings.closeLinkEditor()
+            toolbar.connectCommLink(0)
+            compare(transport.diagnosticEndpoint, "UDP LISTEN::14550")
+            settings.cancelPendingConnection()
+
+            settings.commLinks = settings.loadPersistedLinks('[{"name":"Legacy UDP","address":"localhost:14551"}]')
+            settings.editLink(0)
+            compare(protocol.currentText, "UDP Peer")
+            verify(host.visible)
+            compare(host.text, "localhost")
+            compare(port.text, "14551")
+            host.text = ""
+            settings.saveCommLinkFromForm()
+            verify(settings.commAddModalOpen)
+            host.text = "localhost"
+            settings.saveCommLinkFromForm()
+            compare(JSON.parse(storage.commLinksJson)[0].protocol, "UDP")
+            toolbar.connectCommLink(0)
+            compare(transport.diagnosticEndpoint, "UDP:localhost:14551")
+            settings.cancelPendingConnection()
+
+            settings.openAddCommLink()
+            protocol.currentIndex = protocol.indexOfValue("TCP")
+            verify(host.visible && port.visible)
+            compare(port.label, "PORT")
+            protocol.currentIndex = protocol.indexOfValue("Serial")
+            verify(!host.visible && !port.visible)
+            settings.closeLinkEditor()
+        } finally {
+            storage.commLinksJson = savedJson
+            settings.hide()
+        }
+    }
+
     function test_connectedDropdownVisualAndTheme() {
         var toolbar = createTemporaryObject(toolbarComponent,test,{mavlinkObject:transport})
-        toolbar.commLinks = [{name:"Simulation",protocol:"TCP",address:"127.0.0.1:5762",connected:true},
+        findChild(toolbar, "linkSettingsWindow").commLinks = [{name:"Simulation",protocol:"TCP",address:"127.0.0.1:5762",connected:true},
             {name:"FC",protocol:"Serial",address:"COM5",baudRate:115200,connected:false}]
         var popup = findChild(toolbar,"commLinksPopover")
         popup.open(); tryCompare(popup,"opened",true)
@@ -211,4 +397,5 @@ TestCase {
         verify(!findChild(udp, "rssiDetails").visible)
         udp.connectionActive = true
         verify(!udp.expanded)
-    }}
+    }
+}

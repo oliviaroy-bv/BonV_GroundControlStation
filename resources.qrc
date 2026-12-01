@@ -69,6 +69,7 @@
         <file alias="settings/MavlinkInspectorPage.qml">ui/qml/settings/MavlinkInspectorPage.qml</file>
         <file alias="settings/MavlinkForwardingPage.qml">ui/qml/settings/MavlinkForwardingPage.qml</file>
         <file alias="settings/MavlinkConsole.qml">ui/qml/settings/MavlinkConsole.qml</file>
+        <file alias="accessories/CommLinkConfig.js">ui/qml/accessories/CommLinkConfig.js</file>
         <file alias="settings/SettingsWindow.qml">ui/qml/settings/SettingsWindow.qml</file>
         <file alias="video/Video.qml">ui/qml/video/Video.qml</file>
         <file alias="core/MainPage.qml">ui/qml/core/MainPage.qml</file>

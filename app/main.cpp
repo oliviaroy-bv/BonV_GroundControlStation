@@ -1,7 +1,11 @@
+#include <cstdio>
+#include <cstdlib>
+
+#ifdef _WIN32
 #include <windows.h>
 #include <io.h>
 #include <fcntl.h>
-#include <iostream>
+#endif
 
 #include <QGuiApplication>
 #include <QDateTime>
@@ -40,39 +44,66 @@ namespace {
 
 QFile *runtimeLogFile = nullptr;
 QMutex runtimeLogMutex;
-bool g_consoleAttached = false;
-
 #ifdef _WIN32
-// void attachConsole()
-// {
-//     if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-//         FILE *fp;
+bool stderrAvailable = false;
 
-//         freopen_s(&fp, "CONOUT$", "w", stdout);
-//         freopen_s(&fp, "CONOUT$", "w", stderr);
-
-//         std::ios::sync_with_stdio(true);
-//     }
-// }
-// #endif
-
-void attachConsole()
+HANDLE outputHandle(DWORD stream)
 {
-    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-
-        g_consoleAttached = true;
-
-        FILE *stream = nullptr;
-
-        freopen_s(&stream, "CONOUT$", "w", stdout);
-        freopen_s(&stream, "CONOUT$", "w", stderr);
-
-        std::ios::sync_with_stdio(true);
-
-        setvbuf(stdout, nullptr, _IONBF, 0);
-        setvbuf(stderr, nullptr, _IONBF, 0);
-    }
+    const HANDLE handle = GetStdHandle(stream);
+    if (!handle || handle == INVALID_HANDLE_VALUE || GetFileType(handle) == FILE_TYPE_UNKNOWN)
+        return nullptr;
+    return handle;
 }
+
+bool bindOutput(FILE *stream, DWORD streamId, HANDLE handle, bool hasConsole)
+{
+    FILE *reopened = nullptr;
+    if (!handle) {
+        if (!hasConsole || freopen_s(&reopened, "CONOUT$", "w", stream) != 0)
+            return false;
+    } else {
+        const int current = _fileno(stream);
+        if (current >= 0 && _get_osfhandle(current) == reinterpret_cast<intptr_t>(handle)) {
+            SetStdHandle(streamId, handle);
+            return true;
+        }
+        // GUI entry points may leave the CRT stream without a file descriptor.
+        // Initialize it first, then replace the descriptor with the inherited output.
+        HANDLE copy = nullptr;
+        const HANDLE process = GetCurrentProcess();
+        if (!DuplicateHandle(process, handle, process, &copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            return false;
+        if (freopen_s(&reopened, "NUL", "w", stream) != 0) {
+            CloseHandle(copy);
+            return false;
+        }
+        const int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(copy), _O_WRONLY | _O_TEXT);
+        if (descriptor == -1) {
+            CloseHandle(copy);
+            return false;
+        }
+        const bool bound = _dup2(descriptor, _fileno(reopened)) == 0;
+        _close(descriptor);
+        if (!bound)
+            return false;
+    }
+    SetStdHandle(streamId, reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(reopened))));
+    setvbuf(reopened, nullptr, _IONBF, 0);
+    return true;
+}
+
+void bindTerminalOutput()
+{
+    const HANDLE inheritedOut = outputHandle(STD_OUTPUT_HANDLE);
+    const HANDLE inheritedErr = outputHandle(STD_ERROR_HANDLE);
+    // Attach can only join an existing console. Explorer launches can proceed
+    // without one, while explicit redirection works even without a console.
+    const bool hasConsole = GetConsoleCP() != 0 || AttachConsole(ATTACH_PARENT_PROCESS);
+    bindOutput(stdout, STD_OUTPUT_HANDLE, inheritedOut, hasConsole);
+    stderrAvailable = bindOutput(stderr, STD_ERROR_HANDLE, inheritedErr, hasConsole);
+}
+#else
+constexpr bool stderrAvailable = true;
 #endif
 
 void runtimeMessageHandler(QtMsgType type, const QMessageLogContext &context, const QString &message)
@@ -111,21 +142,11 @@ void runtimeMessageHandler(QtMsgType type, const QMessageLogContext &context, co
         }
     }
 
-    // // QTextStream(stderr) << line;
-    // fprintf(stderr, "%s", line.toUtf8().constData());
-    // fflush(stderr);
-
-    #ifdef _WIN32
-        if (g_consoleAttached) {
-            const QByteArray output = line.toUtf8();
-            fprintf(stderr, "%s", output.constData());
-            fflush(stderr);
-        }
-        #else
-            const QByteArray output = line.toUtf8();
-            fprintf(stderr, "%s", output.constData());
-            fflush(stderr);
-    #endif
+    if (stderrAvailable) {
+        const QByteArray output = line.toUtf8();
+        fwrite(output.constData(), 1, size_t(output.size()), stderr);
+        fflush(stderr);
+    }
 
     if (type == QtFatalMsg) {
         abort();
@@ -141,20 +162,21 @@ void installRuntimeLogger()
     if (runtimeLogFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
         runtimeLogFile->write("\n--- BonV GCS session start ---\n");
         runtimeLogFile->flush();
-        qInstallMessageHandler(runtimeMessageHandler);
     } else {
         delete runtimeLogFile;
         runtimeLogFile = nullptr;
     }
+    if (runtimeLogFile || stderrAvailable)
+        qInstallMessageHandler(runtimeMessageHandler);
 }
 
 } // namespace
 
 int main(int argc, char *argv[])
 {
-    #ifdef _WIN32
-        attachConsole();
-    #endif
+#ifdef _WIN32
+    bindTerminalOutput();
+#endif
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
 
     QWebEngineUrlScheme qrcScheme(QByteArrayLiteral("qrc"));
@@ -180,10 +202,6 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
 
-    // #ifdef _WIN32
-    // attachConsole();
-    // #endif
-
     app.setWindowIcon(QIcon(QStringLiteral(":/logo/BonVGCS_Icon.png")));
     AppDataPaths::ensureAllDirectories();
     installRuntimeLogger();
@@ -198,8 +216,6 @@ int main(int argc, char *argv[])
         new TileCacheSchemeHandler(&tileCacheManager, webProfile));
     webProfile->setUrlRequestInterceptor(new TileCacheRequestInterceptor(webProfile));
 
-    QQmlApplicationEngine engine;
-
     VehicleManager manager;
     MissionFileWriter missionFileWriter;
     MissionPlanModel missionPlanModel;
@@ -210,6 +226,9 @@ int main(int argc, char *argv[])
     }
     RasterOverlayManager rasterOverlayManager;
     AppBackend appBackend;
+
+    // Destroy the QML views before the objects exposed through their context.
+    QQmlApplicationEngine engine;
 
     qmlRegisterUncreatableType<Vehicle>("Vehicle", 1, 0, "Vehicle", "Not creatable");
     qmlRegisterType<VideoItem>("BonV.Video", 1, 0, "VideoItem");

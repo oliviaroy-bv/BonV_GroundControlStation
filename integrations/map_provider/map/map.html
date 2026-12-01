@@ -200,7 +200,7 @@ try {
         container: 'map',
         style: mapStyles[currentMapViewMode],
         center: [0, 0],
-        zoom: 15,
+        zoom: 2,
         pitch: 0,
         bearing: 0,
         antialias: true,
@@ -220,6 +220,7 @@ let legacyStyleTransactionSequence = 0;
 // Rendering never owns the viewport. Only initialization, operator actions and
 // the vehicle camera policy below may move it.
 let viewportEstablished = false;
+let fallbackViewportApplied = false;
 const sessionViewportKey = 'bonv.map.viewport';
 const vehicleCameraConfig = {
     intervalMs: 100,
@@ -442,12 +443,14 @@ function initializeViewport(initialView)
         } catch (error) {
             console.warn('Unable to restore session map viewport:', error);
         }
-        viewportEstablished = true;
-        if (validViewport(view)) {
-            map.jumpTo({center: [view.longitude, view.latitude], zoom: view.zoom,
-                        bearing: view.bearing === undefined ? 0 : view.bearing,
-                        pitch: view.pitch === undefined ? 0 : view.pitch});
-        }
+        if (!validViewport(view) || (view.provisional && fallbackViewportApplied)) return;
+        // A fallback is visible immediately, but a first position can replace
+        // it until the operator or vehicle camera takes control.
+        viewportEstablished = !view.provisional;
+        fallbackViewportApplied = true;
+        map.jumpTo({center: [view.longitude, view.latitude], zoom: view.zoom,
+                    bearing: view.bearing === undefined ? 0 : view.bearing,
+                    pitch: view.pitch === undefined ? 0 : view.pitch});
         saveSessionViewport();
     });
 }

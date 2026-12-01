@@ -34,11 +34,13 @@ TestCase {
     }
     function test_qmlSynchronization_data() {
         return [{tag: "late-system-gps", handler: "onPositionChanged:", connected: false},
+                {tag: "invalid-system-gps", handler: "onPositionChanged:", connected: false},
                 {tag: "vehicle-disconnect", handler: "onVehicleConnectedChanged:", connected: false},
                 {tag: "vehicle-connect", handler: "onVehicleConnectedChanged:", connected: true},
                 {tag: "mission-sync", handler: "function syncMissionWaypoints()", connected: true},
                 {tag: "overlay-sync", handler: "function syncRasterOverlays()", connected: true},
-                {tag: "readiness-sync", handler: "onMapReadyChanged:", connected: true}]
+                {tag: "readiness-sync", handler: "onMapReadyChanged:", connected: true},
+                {tag: "readiness-without-vehicle", handler: "onMapReadyChanged:", connected: false}]
     }
     function test_qmlSynchronization(data) {
         var calls = []
@@ -48,6 +50,7 @@ TestCase {
             systemPositionReady: true, systemLat: 10, systemLon: 20,
             missionWaypoints: [{lat:10,lon:20}], rasterManager: {enabled:true,overlays:[]},
             isValidCoordinate: function() { return true },
+            isValidInteractionCoordinate: function() { return true },
             updatePointer: function() { calls.push("marker") },
             syncVehiclePosition: function() { calls.push("position") },
             resetVehicleCameraState: function() {}, clearVehicleTrail: function() {},
@@ -63,18 +66,79 @@ TestCase {
             calls.push("render")
         }}
         rootMock.mapDispatcher = {setSnapshot:function() { calls.push("render") }}
+        rootMock.updateSystemPosition = new Function("root", "latitude", "longitude",
+            "with(root) {" + qmlBlock("function updateSystemPosition(") + "}").bind(null, rootMock)
         // Execute the current source handler, rather than a copied implementation.
         var run = new Function("root", "position", "webView", "loadRequest", "WebEngineView",
                                "with(root) {" + qmlBlock(data.handler) + "}")
-        run(rootMock, {coordinate:{latitude:30,longitude:40}}, webMock,
+        run(rootMock, {latitudeValid:data.tag !== "invalid-system-gps",longitudeValid:true,
+                       coordinate:{latitude:30,longitude:40}}, webMock,
             {status:2}, {LoadStartedStatus:1,LoadSucceededStatus:2,LoadFailedStatus:3})
         if (data.tag === "late-system-gps") {
             compare(rootMock.systemLat, 30)
             compare(calls.join(","), "marker")
-        } else if (data.tag === "vehicle-disconnect") compare(calls.join(","), "marker")
-        else if (data.tag === "vehicle-connect") compare(calls.join(","), "position")
+        } else if (data.tag === "invalid-system-gps") {
+            compare(rootMock.systemLat, 10)
+            compare(calls.length, 0)
+        } else if (data.tag === "vehicle-disconnect") compare(calls.join(","), "marker,initialize")
+        else if (data.tag === "vehicle-connect") compare(calls.join(","), "position,initialize")
         else if (data.tag === "readiness-sync") compare(calls.join(","), "position,initialize,marker")
+        else if (data.tag === "readiness-without-vehicle") compare(calls.join(","), "initialize,marker")
         else compare(calls.join(","), "render")
+    }
+
+    function test_startupViewportSelection() {
+        var snapshots = []
+        var saved = {latitude:12, longitude:34, zoom:8}
+        var subject = {
+            mapReady: true, vehicleConnected: false, vehiclePositionReady: false,
+            vehicleLat: 51, vehicleLon: 21, systemPositionReady: false,
+            isValidCoordinate: new Function("lat", "lon", qmlBlock("function isValidCoordinate(")),
+            isValidInteractionCoordinate: new Function("lat", "lon", qmlBlock("function isValidInteractionCoordinate(")),
+            mapDispatcher: {setSnapshot: function(category, view) {
+                compare(category, "initialViewport")
+                snapshots.push(view)
+            }},
+            updatePointer: function() {}
+        }
+        var select = new Function("root", "persistedMapView", qmlBlock("function initializeViewport()"))
+        subject.initializeViewport = function() { select(subject, saved) }
+        var accept = new Function("root", "latitude", "longitude",
+                                  "with(root) {" + qmlBlock("function updateSystemPosition(") + "}")
+
+        subject.initializeViewport()
+        compare(snapshots.pop(), {latitude:12, longitude:34, zoom:8, provisional:true})
+        accept(subject, NaN, 40)
+        accept(subject, 91, 40)
+        verify(!subject.systemPositionReady)
+        compare(snapshots.length, 0)
+        accept(subject, 30, 40)
+        compare(snapshots.pop(), {latitude:30, longitude:40, zoom:15})
+        accept(subject, 31, 41)
+        compare(snapshots.length, 0)
+
+        subject.vehicleConnected = true
+        subject.vehiclePositionReady = true
+        subject.initializeViewport()
+        compare(snapshots.pop(), {latitude:12, longitude:34, zoom:8, provisional:false})
+        saved.latitude = saved.longitude = 0
+        subject.initializeViewport()
+        compare(snapshots.pop(), {latitude:51, longitude:21, zoom:17})
+        subject.vehicleConnected = false
+        subject.initializeViewport()
+        compare(snapshots.pop(), {latitude:31, longitude:41, zoom:15})
+        subject.systemPositionReady = false
+        subject.initializeViewport()
+        compare(snapshots.pop(), null)
+        accept(subject, 0, 0)
+        compare(snapshots.pop(), {latitude:0, longitude:0, zoom:15})
+        subject.vehicleConnected = true
+        subject.vehiclePositionReady = false
+        subject.initializeViewport()
+        compare(snapshots.pop(), null)
+        subject.vehiclePositionReady = true
+        subject.initializeViewport()
+        compare(snapshots.pop(), {latitude:51, longitude:21, zoom:17})
     }
     function test_policy_data() {
         return [
@@ -119,7 +183,9 @@ TestCase {
             {tag: "not-more-than-10Hz", script: "apply({lon:100}); tick(); map.finish(); tick(50); check(map.moves===1); tick(50); check(map.moves===2);"},
             {tag: "initial-viewport-once", script: "initializeViewport({latitude:10,longitude:20,zoom:12}); initializeMap(30,40); check(map.jumps===1); check(map.center.lat===10 && map.center.lng===20 && map.zoom===12);"},
             {tag: "initialization-after-window-blur", script: "dom(window,'blur',{}); initializeMap(3,4); check(map.jumps===1 && map.center.lat===3);"},
-            {tag: "default-startup-rejects-late-gps", script: "initializeViewport(null); initializeMap(30,40); check(map.jumps===0); check(viewportEstablished);"},
+            {tag: "default-startup-allows-first-gps", script: "initializeViewport(null); check(!viewportEstablished && map.jumps===0); initializeViewport({latitude:30,longitude:40,zoom:15}); initializeMap(50,60); check(map.jumps===1 && map.center.lat===30 && map.zoom===15);"},
+            {tag: "persisted-fallback-allows-first-gps", script: "const fallback={latitude:10,longitude:20,zoom:8,provisional:true}; initializeViewport(fallback); initializeViewport(fallback); check(!viewportEstablished && map.jumps===1 && map.center.lat===10); initializeViewport({latitude:30,longitude:40,zoom:15}); check(viewportEstablished && map.jumps===2 && map.center.lat===30);"},
+            {tag: "late-gps-preserves-user-camera", script: "initializeViewport({latitude:10,longitude:20,zoom:8,provisional:true}); dom(container,'wheel',{}); map.zoom=9; initializeMap(30,40); check(map.jumps===1 && map.center.lat===10 && map.zoom===9);"},
             {tag: "initialization-yields-to-manual", script: "mapStyleReady=false; initializeMap(30,40); dom(container,'wheel',{}); map.center={lat:3,lng:4}; map.fire('style.load'); initializeMap(30,40); check(map.jumps===0 && map.center.lat===3);"},
             {tag: "initialization-yields-to-explicit", script: "centerMap(3,4,12); initializeMap(30,40); check(map.jumps===1 && map.center.lat===3);"},
             {tag: "initialization-yields-to-visibility", script: "apply({}); tick(); initializeMap(30,40); check(map.jumps===0 && map.moves===1);"},

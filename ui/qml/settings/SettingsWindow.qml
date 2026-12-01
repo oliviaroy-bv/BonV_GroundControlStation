@@ -4,9 +4,11 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import Qt.labs.settings
 import QtQuick.Window
+import "../accessories/CommLinkConfig.js" as CommLinkConfig
 
 Window {
     id: root
+    objectName: "linkSettingsWindow"
 
     width: transientParent ? transientParent.width : 1280
     height: transientParent ? transientParent.height : 720
@@ -34,7 +36,6 @@ Window {
     signal vpsMarkerChanged(string marker, bool enabled)
     onVpsModuleEnabledChanged: if (!vpsModuleEnabled && activeCategory === "vps") activeCategory = "comm"
     property var videoObject: null
-    property string pendingCommAddress: ""
     property string pendingCameraAddress: ""
     readonly property var serialPortOptions: root.mavlinkObject && root.mavlinkObject.serialPorts.length > 0 ? root.mavlinkObject.serialPorts : ["None available"]
     readonly property bool serialPortsAvailable: root.mavlinkObject && root.mavlinkObject.serialPorts.length > 0
@@ -64,7 +65,6 @@ Window {
     signal mapViewModeRequested(string mapViewMode)
     signal consoleRequested()
     signal oemSettingsRequested()
-    signal commLinksSaved(var commLinks)
     signal cameraLinksSaved(var cameraLinks)
     signal preflightChecklistEnabledChanged(bool enabled)
     property var cameraLinks: []
@@ -95,6 +95,7 @@ Window {
         category: "SettingsWindowLinks"
         property string cameraLinksJson: ""
         property string commLinksJson: ""
+        objectName: "persistedLinkSettings"
     }
 
     FileDialog {
@@ -112,7 +113,7 @@ Window {
     Component.onCompleted: {
         root.mapViewMode = persistedMapSettings.viewMode === "street" ? "street" : "satellite"
         cameraLinks = loadPersistedLinks(persistedLinkSettings.cameraLinksJson)
-        commLinks = loadPersistedLinks(persistedLinkSettings.commLinksJson)
+        commLinks = loadPersistedLinks(persistedLinkSettings.commLinksJson).map(CommLinkConfig.configuration)
         applyTelemetryLoggingSetting()
         applyFlightControllerLoggingSetting()
         if (root.mavlinkObject) {
@@ -216,28 +217,21 @@ Window {
         root.cameraLinksSaved(root.cameraLinks)
     }
 
-    // function saveCommLinks() {
-    //     persistedLinkSettings.commLinksJson = JSON.stringify(persistedLinks(commLinks))
-    //     root.commLinksSaved(root.commLinks)
-    // }
-
     function saveCommLinks() {
-        persistedLinkSettings.commLinksJson =
-                JSON.stringify(persistedLinks(commLinks))
-
-        root.commLinksSaved(root.commLinks)
+        persistedLinkSettings.commLinksJson = JSON.stringify(commLinks)
     }
 
-    function setCommLinkConnectionState(address, connected) {
-        commLinks = commLinks.map(function(link) {
-            return {
-                name: link.name,
-                address: link.address,
-                protocol: link.protocol || "UDP",
-                baudRate: link.baudRate || 57600,
-                connected: connected && link.address === address
-            }
-        })
+    function toggleCommLink(link) {
+        if (!link || !root.mavlinkObject)
+            return false
+        if (CommLinkConfig.state(link, root.mavlinkObject) !== CommLinkConfig.disconnected) {
+            root.mavlinkObject.disconnectFromVehicle()
+            return true
+        }
+
+        var endpoint = CommLinkConfig.parse(link)
+        return endpoint !== null && root.mavlinkObject.connectToVehicleProtocol(
+            endpoint.protocol, endpoint.host, endpoint.port, endpoint.baudRate)
     }
 
     function setCameraLinkConnectionState(address, connected) {
@@ -316,11 +310,8 @@ Window {
     }
 
     function protocolIndex(protocol) {
-        if (protocol === "TCP")
-            return 1
-        if (protocol === "Serial")
-            return 2
-        return 0
+        var index = commProtocolBox.indexOfValue(protocol)
+        return index >= 0 ? index : commProtocolBox.indexOfValue("UDP")
     }
 
     function baudRateIndex(baudRate) {
@@ -355,6 +346,9 @@ Window {
                 var serialIndex = root.serialPortOptions.indexOf(commLink.address)
                 commSerialPortBox.currentIndex = serialIndex >= 0 ? serialIndex : 0
                 commBaudRateBox.currentIndex = baudRateIndex(commLink.baudRate || 57600)
+            } else if (commProtocolBox.currentValue === "UDP Listen") {
+                commIpField.text = ""
+                commPortField.text = commLink.address
             } else {
                 var linkAddress = commLink.address.indexOf("://") >= 0 ? commLink.address.split("://")[1] : commLink.address
                 var addressParts = linkAddress.split(":")
@@ -391,47 +385,7 @@ Window {
             return
         }
 
-        var commLink = commLinks[linkIndex]
-        if (!commLink || !root.mavlinkObject)
-            return
-        if (commLink.connected) {
-            commLinks = markSelectedLink(commLinks, -1)
-            saveCommLinks()
-            if (root.mavlinkObject.connected)
-                root.mavlinkObject.disconnectFromVehicle()
-            return
-        }
-
-        var protocol = commLink.protocol || "UDP"
-        if (protocol === "Serial") {
-            refreshSerialPorts()
-            if (!root.serialPortsAvailable)
-                return
-            if (root.mavlinkObject.connected)
-                root.mavlinkObject.disconnectFromVehicle()
-            pendingCommAddress = commLink.address
-            var serialConnectionStarted = root.mavlinkObject.connectToVehicleProtocol("Serial", commLink.address, 0, commLink.baudRate || 57600)
-            if (!serialConnectionStarted)
-                pendingCommAddress = ""
-            return
-        }
-
-        var linkAddress = commLink.address.indexOf("://") >= 0 ? commLink.address.split("://")[1] : commLink.address
-        var addressParts = linkAddress.split(":")
-        if (addressParts.length < 2)
-            return
-        var port = parseInt(addressParts[addressParts.length - 1])
-        var host = addressParts.slice(0, addressParts.length - 1).join(":")
-        if (host.length === 0 || isNaN(port)) {
-            pendingCommAddress = ""
-            return
-        }
-        if (root.mavlinkObject.connected)
-            root.mavlinkObject.disconnectFromVehicle()
-        pendingCommAddress = commLink.address
-        var networkConnectionStarted = root.mavlinkObject.connectToVehicleProtocol(protocol, host, port, 0)
-        if (!networkConnectionStarted)
-            pendingCommAddress = ""
+        toggleCommLink(commLinks[linkIndex])
     }
 
     function cancelPendingConnection() {
@@ -441,15 +395,9 @@ Window {
             pendingCameraAddress = ""
             setCameraLinkConnectionState("", false)
             root.cameraLinkRequested("", "")
-            return
-        }
-
-        if (pendingCommAddress.length === 0)
-            return
-        pendingCommAddress = ""
-        setCommLinkConnectionState("", false)
-        if (root.mavlinkObject)
+        } else if (root.mavlinkObject && root.mavlinkObject.connectionState === CommLinkConfig.awaitingHeartbeat) {
             root.mavlinkObject.disconnectFromVehicle()
+        }
     }
 
     function resetCommAddForm() {
@@ -487,7 +435,7 @@ Window {
 
     function saveCommLinkFromForm() {
         var linkName = commNameField.text.trim()
-        var protocol = commProtocolBox.currentText
+        var protocol = commProtocolBox.currentValue
         var address = ""
         var baudRate = 57600
 
@@ -499,10 +447,17 @@ Window {
                 return
             address = commSerialPortBox.currentText
             baudRate = parseInt(commBaudRateBox.currentText)
+        } else if (protocol === "UDP Listen") {
+            var listenPort = CommLinkConfig.udpPort(commPortField.text.trim())
+            if (!listenPort)
+                return
+            address = String(listenPort)
         } else {
             var ipAddress = commIpField.text.trim()
             var port = commPortField.text.trim()
             if (ipAddress.length === 0 || port.length === 0)
+                return
+            if (protocol === "UDP" && !CommLinkConfig.udpPort(port))
                 return
             address = ipAddress + ":" + port
         }
@@ -510,11 +465,11 @@ Window {
         if (root.editingLink) {
             commLinks = commLinks.map(function(link, index) {
                 return index === root.editingLinkIndex
-                        ? { name: linkName, address: address, protocol: protocol, baudRate: baudRate, connected: link.connected }
+                        ? { name: linkName, address: address, protocol: protocol, baudRate: baudRate }
                         : link
             })
         } else {
-            commLinks = commLinks.concat([{ name: linkName, address: address, protocol: protocol, baudRate: baudRate, connected: false }])
+            commLinks = commLinks.concat([{ name: linkName, address: address, protocol: protocol, baudRate: baudRate }])
         }
         saveCommLinks()
         closeLinkEditor()
@@ -797,7 +752,8 @@ Window {
                         linkAddress: modelData.address
                         linkProtocol: root.activeCategory === "comm" ? modelData.protocol || "UDP" : ""
                         linkBaudRate: modelData.baudRate || 57600
-                        connected: modelData.connected
+                        commState: root.activeCategory === "comm" ? CommLinkConfig.state(modelData, root.mavlinkObject) : CommLinkConfig.disconnected
+                        connected: root.activeCategory === "camera" ? !!modelData.connected : commState === CommLinkConfig.connected
                     }
                 }
 
@@ -1216,7 +1172,7 @@ Window {
                 FormField { id: cameraNameField; visible: root.cameraAddModalOpen; label: "NAME"; placeholder: "EO / VIS" }
                 FormField { id: cameraRtspField; visible: root.cameraAddModalOpen; label: "RTSP"; placeholder: "rtsp://host/stream" }
 
-                FormField { id: commNameField; visible: root.commAddModalOpen; label: "NAME"; placeholder: "Primary GCS" }
+                FormField { id: commNameField; objectName: "commNameField"; visible: root.commAddModalOpen; label: "NAME"; placeholder: "Primary GCS" }
 
                 ColumnLayout {
                     visible: root.commAddModalOpen
@@ -1225,9 +1181,15 @@ Window {
                     Text { text: "PROTOCOL"; color: root.labelColor; font.pixelSize: 10; font.bold: true }
                     ComboBox {
                         id: commProtocolBox
+                        objectName: "commProtocolBox"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 30
-                        model: ["UDP", "TCP", "Serial"]
+                        model: [{ label: "UDP Listen", protocol: "UDP Listen" },
+                                { label: "UDP Peer", protocol: "UDP" },
+                                { label: "TCP", protocol: "TCP" },
+                                { label: "Serial", protocol: "Serial" }]
+                        textRole: "label"
+                        valueRole: "protocol"
                         currentIndex: 0
                         onCurrentTextChanged: if (currentText === "Serial") root.refreshSerialPorts()
                         contentItem: Text {
@@ -1263,7 +1225,7 @@ Window {
                             width: commProtocolBox.width
                             height: 32
                             contentItem: Text {
-                                text: modelData
+                                text: modelData.label
                                 color: highlighted ? root.accentColor : root.textColor
                                 font.pixelSize: 12
                                 verticalAlignment: Text.AlignVCenter
@@ -1274,8 +1236,21 @@ Window {
                     }
                 }
 
-                FormField { id: commIpField; visible: root.commAddModalOpen && commProtocolBox.currentText !== "Serial"; label: "IP ADDRESS"; placeholder: "192.168.1.100" }
-                FormField { id: commPortField; visible: root.commAddModalOpen && commProtocolBox.currentText !== "Serial"; label: "PORT"; placeholder: "14550" }
+                FormField {
+                    id: commIpField
+                    objectName: "commIpField"
+                    visible: root.commAddModalOpen && commProtocolBox.currentValue !== "Serial" && commProtocolBox.currentValue !== "UDP Listen"
+                    label: commProtocolBox.currentValue === "UDP" ? "REMOTE IP OR HOSTNAME" : "IP ADDRESS"
+                    placeholder: "192.168.1.100"
+                }
+                FormField {
+                    id: commPortField
+                    objectName: "commPortField"
+                    visible: root.commAddModalOpen && commProtocolBox.currentValue !== "Serial"
+                    label: commProtocolBox.currentValue === "UDP Listen" ? "LOCAL PORT"
+                         : commProtocolBox.currentValue === "UDP" ? "REMOTE PORT" : "PORT"
+                    placeholder: "14550"
+                }
 
                 ColumnLayout {
                     visible: root.commAddModalOpen && commProtocolBox.currentText === "Serial"
@@ -1346,21 +1321,6 @@ Window {
                     SmallActionButton { text: "SAVE"; active: true; onClicked: root.cameraAddModalOpen ? root.saveCameraLinkFromForm() : root.saveCommLinkFromForm() }
                 }
             }
-        }
-    }
-
-    Connections {
-        target: root.mavlinkObject
-
-        function onConnectionStatusChanged(connected) {
-            if (!connected) {
-                root.pendingCommAddress = ""
-                root.setCommLinkConnectionState("", false)
-                return
-            }
-
-            root.setCommLinkConnectionState(root.pendingCommAddress, true)
-            root.pendingCommAddress = ""
         }
     }
 
@@ -1473,6 +1433,8 @@ Window {
 
     component LinkCard: Rectangle {
         id: card
+        objectName: "settingsLinkCard"
+        property int commState: 0
         property int linkIndex: -1
         property string linkName: ""
         property string linkAddress: ""
@@ -1521,7 +1483,7 @@ Window {
             Item {
                 readonly property bool connecting: !card.connected
                                                && ((root.activeCategory === "camera" && root.pendingCameraAddress === card.linkAddress)
-                                                   || (root.activeCategory === "comm" && root.pendingCommAddress === card.linkAddress))
+                                                   || (root.activeCategory === "comm" && card.commState === CommLinkConfig.awaitingHeartbeat))
                 Layout.preferredWidth: card.connected ? 76 : (connecting ? 120 : 64)
                 Layout.preferredHeight: 28
 

@@ -59,7 +59,7 @@ class Mavlink : public QObject
     Q_PROPERTY(QVariantMap vpsStatus READ vpsStatus NOTIFY vpsStatusChanged)
     Q_PROPERTY(QVariantMap vpsConfig READ vpsConfig NOTIFY vpsConfigChanged)
     Q_PROPERTY(QVariantMap transportDiagnostics READ transportDiagnostics NOTIFY linkQualityChanged)
-    Q_PROPERTY(QString diagnosticEndpoint READ diagnosticEndpoint NOTIFY linkQualityChanged)
+    Q_PROPERTY(QString diagnosticEndpoint READ diagnosticEndpoint NOTIFY connectionLifecycleChanged)
     Q_PROPERTY(int estimatedLinkQuality READ estimatedLinkQuality NOTIFY linkQualityChanged)
     Q_PROPERTY(QString linkQualityCategory READ linkQualityCategory NOTIFY linkQualityChanged)
     Q_PROPERTY(QVariantMap linkQualityDiagnostics READ linkQualityDiagnostics NOTIFY linkQualityChanged)

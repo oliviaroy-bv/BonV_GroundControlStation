@@ -483,6 +483,7 @@ Item {
                 updatePointer(systemLat, systemLon, 0)
             }
         }
+        if (mapReady) initializeViewport()
     }
 
     onVehicleChanged: {
@@ -531,16 +532,15 @@ Item {
 
     function initializeViewport()
     {
-        // Establish once per document. JavaScript restores its own per-page
-        // session camera first and rejects initialization after operator input.
+        // The page owns the camera and ignores startup updates once established.
         var view = null
-        if (root.isValidCoordinate(persistedMapView.latitude, persistedMapView.longitude)) {
-            view = {latitude: persistedMapView.latitude, longitude: persistedMapView.longitude,
-                    zoom: persistedMapView.zoom}
-        } else if (root.vehiclePositionReady) {
-            view = {latitude: root.vehicleLat, longitude: root.vehicleLon, zoom: 17}
-        } else if (root.systemPositionReady) {
+        if (!root.vehicleConnected && root.systemPositionReady) {
             view = {latitude: root.systemLat, longitude: root.systemLon, zoom: 15}
+        } else if (root.isValidCoordinate(persistedMapView.latitude, persistedMapView.longitude)) {
+            view = {latitude: persistedMapView.latitude, longitude: persistedMapView.longitude,
+                    zoom: persistedMapView.zoom, provisional: !root.vehicleConnected || !root.vehiclePositionReady}
+        } else if (root.vehicleConnected && root.vehiclePositionReady) {
+            view = {latitude: root.vehicleLat, longitude: root.vehicleLon, zoom: 17}
         }
         root.mapDispatcher.setSnapshot("initialViewport", view)
     }
@@ -594,7 +594,7 @@ Item {
 
     function syncVehiclePosition()
     {
-        if (!root.vehicle)
+        if (!root.vehicleConnected || !root.vehicle)
             return
         if (!root.vehiclePositionReady && !root.vehicle.positionFresh) return
 
@@ -678,6 +678,21 @@ Item {
         var overlays = root.rasterManager.enabled ? root.rasterManager.overlays : []
         root.mapDispatcher.setSnapshot("rasters", {overlays:overlays, enabled:root.rasterManager.enabled})
     }
+    function updateSystemPosition(latitude, longitude)
+    {
+        if (!root.isValidInteractionCoordinate(latitude, longitude))
+            return
+
+        var firstFix = !root.systemPositionReady
+        root.systemLat = latitude
+        root.systemLon = longitude
+        root.systemPositionReady = true
+        if (!root.vehiclePositionReady)
+            updatePointer(latitude, longitude, 0)
+        if (firstFix && !root.vehicleConnected && root.mapReady)
+            initializeViewport()
+    }
+
     PositionSource {
         id: gps
 
@@ -685,19 +700,8 @@ Item {
         updateInterval: 1000
 
         onPositionChanged: {
-            var nextLat = position.coordinate.latitude
-            var nextLon = position.coordinate.longitude
-
-            if (!root.isValidCoordinate(nextLat, nextLon))
-                return
-
-            root.systemLat = nextLat
-            root.systemLon = nextLon
-            root.systemPositionReady = true
-
-            if (!root.vehiclePositionReady) {
-                updatePointer(root.systemLat, root.systemLon, 0)
-            }
+            if (position.latitudeValid && position.longitudeValid)
+                root.updateSystemPosition(position.coordinate.latitude, position.coordinate.longitude)
         }
     }
 

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "CommLinkConfig.js" as CommLinkConfig
 
 Rectangle {
     id: root
@@ -19,8 +20,7 @@ Rectangle {
     property color accentColor: "#00cfe8"
     property color hoverColor: "#18212c"
     property color borderColor: "#1c2636"
-    readonly property string linkKey: (linkRecord.protocol || "UDP").toUpperCase() + ":" + linkRecord.address
-        + ((linkRecord.protocol || "UDP").toUpperCase() === "SERIAL" ? ":" + (linkRecord.baudRate || 57600) : "")
+    readonly property string linkKey: CommLinkConfig.key(linkRecord)
     readonly property bool attributed: endpoint.length > 0 && endpoint === linkKey
     readonly property bool canExpand: connectionActive && attributed
     readonly property var linkData: attributed ? diagnostics : ({})

@@ -331,7 +331,8 @@ if(MSVC)
     unset(_bonv_msvc_redist_arch)
 endif()
 
-qt_add_executable(BonVGroundStation
+# Use the Windows GUI subsystem in every configuration.
+qt_add_executable(BonVGroundStation WIN32
     app/main.cpp
     app/AppBackend.h
     app/AppBackend.cpp
@@ -345,10 +346,6 @@ qt_add_executable(BonVGroundStation
     ${BONV_APP_ICON_RESOURCE}
     resources.qrc
 )
-
-if(WIN32)
-    set_target_properties(BonVGroundStation PROPERTIES WIN32_EXECUTABLE TRUE)
-endif()
 
 if(MSVC)
     target_compile_options(BonVGroundStation PRIVATE /FS)

@@ -601,6 +601,9 @@ bool Mavlink::connectToVehicleProtocol(QString protocol, QString hostOrPortName,
         }
         if (!setLink(new SerialLink(this))) return false;
         port = baudRate;
+    } else if (normalizedProtocol == QStringLiteral("UDP LISTEN")) {
+        if (port < 1 || port > 65535 || !setLink(new UdpLink(this, UdpLink::Listen))) return false;
+        hostOrPortName.clear();
     } else if (normalizedProtocol == QStringLiteral("UDP")) {
         if (!setLink(new UdpLink(this))) return false;
     } else {

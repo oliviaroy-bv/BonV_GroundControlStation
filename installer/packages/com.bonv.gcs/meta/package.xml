@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Package>
     <DisplayName>BonVGroundStation</DisplayName>
-    <Description>Install BonVGroundStation STAGED_1.3 application</Description>
-    <Version>STAGED_1.3</Version>
-    <ReleaseDate>2026-07-28</ReleaseDate>
+    <Description>Install BonVGroundStation version 1.1 application</Description>
+    <Version>1.1</Version>
+    <ReleaseDate>2026-11-30</ReleaseDate>
     <Default>true</Default>
     <Script>installscript.qs</Script>
     <SortingPriority>100</SortingPriority>
